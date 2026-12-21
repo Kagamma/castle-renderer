@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<!--
+  Castle renderer project manifest.
+  Build with: S:\spaces\EngineSpace\castle-engine\tools\build-tool\castle-engine.exe compile
+-->
+
+<project name="castle-renderer"
+  standalone_source="code/castle_renderer.lpr"
+  qualified_name="io.koyuki.castlerenderer"
+  caption="Castle Renderer"
+>
+  <compiler_options>
+    <search_paths>
+      <path value="code/" />
+    </search_paths>
+    <custom_options>
+      <!-- Put .ppu/.o unit output into libs/ instead of lib/. -->
+      <option>-FUlibs/</option>
+    </custom_options>
+  </compiler_options>
+</project>

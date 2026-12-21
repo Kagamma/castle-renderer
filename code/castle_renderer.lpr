@@ -1,0 +1,522 @@
+program castle_renderer;
+
+{$mode objfpc}{$H+}
+
+{
+  Castle renderer - a small Castle Game Engine console application.
+
+  It loads a 3D model, sets the camera position and direction,
+  renders a single frame, saves it to an image file, and exits.
+
+  Usage:
+    castle-renderer -m <model-file> -o <image-file>
+                    [-cp <x>,<y>,<z>]  camera position (up axis is +Y)
+                    [-cd <x>,<y>,<z>]  camera direction
+                    [-bc <#rrggbb>]    background color (default #0f0f14)
+                    [-unlit]           render the model unlit (flat colors)
+                    [-outline]         render a black outline (silhouette)
+                    [-res <W>x<H>]     image size (default 1024x768)
+                    [-p]               4-view preview sheet (front/right/top/iso);
+                                       ignores -cp/-cd, camera auto-frames the
+                                       whole scene in every view
+
+  Supported model formats: everything Castle Game Engine supports
+  (.x3d, .x3dv, .wrl, .wrz, .glb, .gltf, .obj, .stl, .dae, .3ds, ...).
+}
+
+uses
+  SysUtils, Classes, StrUtils, Math,
+  CastleVectors, CastleBoxes, CastleColors, CastleRenderOptions, CastleLog,
+  CastleWindow, CastleTransform, CastleScene, CastleViewport,
+  CastleImages;
+
+{ Three-point directional studio lighting:
+  warm key light, cool soft fill light, bright rim/back light. }  
+procedure AddStudioLights(const Scene: TCastleScene);
+
+  procedure AddLight(const ADirection: TVector3; const AColor: TVector3;
+    const AIntensity: Single);
+  var
+    Light: TCastleDirectionalLight;
+  begin
+    Light := TCastleDirectionalLight.Create(nil);
+    Light.Direction := ADirection;
+    Light.Color := AColor;
+    Light.Intensity := AIntensity;
+    Scene.Add(Light);
+  end;
+
+begin
+  { Key light: strong, warm, from upper-front-left of the subject. }
+  AddLight(Vector3(0.5, 0.6, 0.62), Vector3(1.0, 0.96, 0.9), 1.3);
+  { Fill light: weaker, cool, from the other side, lifting the shadows. }
+  AddLight(Vector3(-0.6, 0.15, 0.5), Vector3(0.85, 0.92, 1.0), 0.45);
+  { Rim / back light: from behind, separates the subject from the background. }
+  AddLight(Vector3(0.1, 0.35, -0.93), Vector3(1.0, 1.0, 1.0), 0.9);
+end;
+
+procedure PrintUsage(const ExeName: String);
+begin
+  Writeln('Castle renderer - render a 3D model to an image file.');
+  Writeln;
+  Writeln('Usage:');
+  Writeln('  ', ExeName, ' -m <model-file> -o <image-file>');
+  Writeln('             [-cp <x>,<y>,<z>]  camera position (up axis is +Y)');
+  Writeln('             [-cd <x>,<y>,<z>]  camera direction');
+  Writeln('             [-bc <#rrggbb>]    background color (default #0f0f14)');
+  Writeln('             [-unlit]           render the model unlit (flat colors)');
+  Writeln('             [-outline]         render a black outline (silhouette)');
+  Writeln('             [-res <W>x<H>]     image size (default 1024x768)');
+  Writeln('             [-p]               4-view preview sheet (front/right/');
+  Writeln('                                top/iso); ignores -cp/-cd, the camera');
+  Writeln('                                auto-frames the whole scene');
+  Writeln;
+  Writeln('If -cp / -cd are omitted, the camera is placed automatically');
+  Writeln('so that the whole model is visible.');
+end;
+
+{ Parse a hex color: "#rrggbb", "rrggbb", or with alpha "rrggbbaa". }
+function ParseHexColor(const S: String; out V: TVector4): Boolean;
+
+  function HexDigit(const C: Char): Integer;
+  var
+    U: Char;
+  begin
+    U := UpperCase(C)[1];
+    if U in ['0' .. '9'] then Result := Ord(U) - 48
+    else if U in ['A' .. 'F'] then Result := Ord(U) - 55
+    else Result := -1;
+  end;
+
+  function HexByte(const Hi, Lo: Char): Integer;
+  begin
+    if (HexDigit(Hi) < 0) or (HexDigit(Lo) < 0) then Result := -1
+    else Result := HexDigit(Hi) * 16 + HexDigit(Lo);
+  end;
+
+var
+  H: String;
+  R, G, B, A: Integer;
+begin
+  Result := false;
+  H := S;
+  if (Length(H) > 0) and (H[1] = '#') then Delete(H, 1, 1);
+  if not (Length(H) in [6, 8]) then Exit;
+  R := HexByte(H[1], H[2]);
+  G := HexByte(H[3], H[4]);
+  B := HexByte(H[5], H[6]);
+  if (R < 0) or (G < 0) or (B < 0) then Exit;
+  if Length(H) = 8 then
+  begin
+    A := HexByte(H[7], H[8]);
+    if A < 0 then Exit;
+  end
+  else A := 255;
+  V := Vector4(R / 255, G / 255, B / 255, A / 255);
+  Result := true;
+end;
+
+const
+  { 3x5 pixel font (row-major), used only for the preview sheet labels. }
+  PreviewFont: array [0 .. 5] of record Ch: Char; Mask: string[15] end = (
+    (Ch: 'F'; Mask: '111100110100100'),
+    (Ch: 'R'; Mask: '110101110101101'),
+    (Ch: 'T'; Mask: '111010010010010'),
+    (Ch: 'I'; Mask: '111010010010111'),
+    (Ch: 'S'; Mask: '011100010001110'),
+    (Ch: 'O'; Mask: '111101101101111'));
+
+function PreviewFontMask(const C: Char): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(PreviewFont) do
+    if PreviewFont[I].Ch = C then Exit(PreviewFont[I].Mask);
+end;
+
+{ Draw a small pixel-font label at (X, Y) of the given image, in the given color. }
+procedure DrawPreviewLabel(const Sheet: TRGBImage; const Text: String;
+  const X, Y: Integer; const Color: TVector4);
+var
+  I, CX, CY, SX, SY: Integer;
+  Mask: String;
+begin
+  for I := 1 to Length(Text) do
+  begin
+    Mask := PreviewFontMask(Text[I]);
+    if Mask = '' then Continue;
+    for CY := 0 to 4 do
+      for CX := 0 to 2 do
+        if Mask[CY * 3 + CX + 1] = '1' then
+          for SY := 0 to 1 do
+            for SX := 0 to 1 do
+              Sheet.Colors[X + (I - 1) * 8 + CX * 2 + SX,
+                Y + CY * 2 + SY, 0] := Color;
+  end;
+end;
+
+{ Copy all pixels of Src into Dst at (DstX, DstY). }
+procedure BlitImage(const Dst: TRGBImage; const Src: TRGBImage;
+  const DstX, DstY: Integer);
+var
+  Row: Integer;
+  SrcPtr, DstPtr: Pointer;
+  RowBytes: Cardinal;
+begin
+  RowBytes := Src.Width * 3;
+  for Row := 0 to Integer(Src.Height) - 1 do
+  begin
+    SrcPtr := Pointer(PtrUInt(Src.RawPixels) + PtrUInt(Row) * PtrUInt(RowBytes));
+    DstPtr := Pointer(PtrUInt(Dst.RawPixels) +
+      PtrUInt(Integer(DstY) + Row) * PtrUInt(Dst.Width) * 3 +
+      PtrUInt(DstX) * 3);
+    Move(SrcPtr^, DstPtr^, RowBytes);
+  end;
+end;
+
+{ Place the camera along EyeOffset from the bounding-box center, at a distance
+  that fits the whole bounding box into the view (45-degree FOV, 15% margin). }
+procedure FitCameraToBox(const Camera: TCastleCamera;
+  const EyeOffset, Up: TVector3; const BBox: TBox3D);
+var
+  C, Eye, Dir: TVector3;
+  R, Dist: Single;
+begin
+  C := BBox.Center;
+  R := (BBox.Max - BBox.Min).Length * 0.5;
+  if R < 0.001 then R := 1.0;
+  Dist := R / Tan(Pi / 8) * 1.15;
+  Dir := EyeOffset / EyeOffset.Length;
+  Eye := C + Dir * Dist;
+  Camera.Translation := Eye;
+  Camera.Up := Up;
+  Camera.Direction := (C - Eye) / (C - Eye).Length;
+end;
+
+{ Draw the lines separating the views of the preview sheet.
+  The line color is the negative of the background color. }
+procedure DrawPreviewSeparators(const Sheet: TRGBImage; const S: Integer;
+  const LineColor: TVector4);
+var
+  X, Y: Integer;
+begin
+  for X := S - 1 to S do
+    for Y := 0 to Integer(Sheet.Height) - 1 do
+      Sheet.Colors[X, Y, 0] := LineColor;
+  for Y := S - 1 to S do
+    for X := 0 to Integer(Sheet.Width) - 1 do
+      Sheet.Colors[X, Y, 0] := LineColor;
+end;
+
+{ Render the 4-view preview sheet: front / right / top / isometric, each view
+  auto-framing the whole scene, composited into one 2x2 image. }
+procedure RenderPreviewQuad(const Window: TCastleWindow;
+  const Viewport: TCastleViewport; const BBox: TBox3D;
+  const S: Integer; const BgColor: TVector4; const OutputFile: String);
+var
+  Dirs: array [0 .. 3] of TVector3;
+  Ups: array [0 .. 3] of TVector3;
+  Imgs: array [0 .. 3] of TRGBImage;
+  Sheet: TRGBImage;
+  LineColor: TVector4;
+  I: Integer;
+begin
+  { Model space is Y-up. Front = the +Z side. }
+  Dirs[0] := Vector3(0, 0, 1);    Ups[0] := Vector3(0, 1, 0);  { front }
+  Dirs[1] := Vector3(1, 0, 0);    Ups[1] := Vector3(0, 1, 0);  { right }
+  Dirs[2] := Vector3(0, 1, 0);    Ups[2] := Vector3(0, 0, -1); { top }
+  Dirs[3] := Vector3(0.55, 0.45, 0.7); Ups[3] := Vector3(0, 1, 0); { isometric }
+
+  for I := 0 to 3 do
+  begin
+    FitCameraToBox(Viewport.Camera, Dirs[I], Ups[I], BBox);
+    Imgs[I] := Window.Container.SaveScreen;
+  end;
+
+  { Note: image pixel rows of CGE images are bottom-up, hence the
+    Y coordinates of the labels below are measured from the bottom. }
+  Sheet := TRGBImage.Create(S * 2, S * 2);
+  try
+    BlitImage(Sheet, Imgs[0], 0, S);   { front: top-left }
+    BlitImage(Sheet, Imgs[1], S, S);   { right: top-right }
+    BlitImage(Sheet, Imgs[2], 0, 0);   { top: bottom-left }
+    BlitImage(Sheet, Imgs[3], S, 0);   { isometric: bottom-right }
+    { Lines separating the views: negative of the background color. }
+    LineColor := Vector4(1 - BgColor.X, 1 - BgColor.Y, 1 - BgColor.Z, 1);
+    DrawPreviewSeparators(Sheet, S, LineColor);
+    DrawPreviewLabel(Sheet, 'F', 8, 2 * S - 8 - 10, LineColor);
+    DrawPreviewLabel(Sheet, 'R', S + 8, 2 * S - 8 - 10, LineColor);
+    DrawPreviewLabel(Sheet, 'T', 8, S - 8 - 10, LineColor);
+    DrawPreviewLabel(Sheet, 'ISO', S + 8, S - 8 - 10, LineColor);
+    SaveImage(Sheet, OutputFile);
+  finally
+    Sheet.Free;
+    for I := 0 to 3 do Imgs[I].Free;
+  end;
+end;
+
+procedure PrintUsageAndExit(const Msg: String; const ExitCode: Integer);
+begin
+  Writeln(Msg);
+  Writeln;
+  PrintUsage(ExtractFileName(ParamStr(0)));
+  Halt(ExitCode);
+end;
+
+{ Parse "x,y,z" (commas, spaces or semicolons as separators) into TVector3. }
+function ParseVector(const S: String; out V: TVector3): Boolean;
+var
+  Parts: TStringArray;
+  I, N: Integer;
+  F: Single;
+  SS: String;
+begin
+  Result := false;
+  SS := StringReplace(S, ',', ' ', [rfReplaceAll]);
+  SS := StringReplace(SS, ';', ' ', [rfReplaceAll]);
+  Parts := SplitString(SS, ' ');
+  N := 0;
+  for I := 0 to High(Parts) do
+  begin
+    if (Parts[I] <> '') and (N < 3) then
+    begin
+      if not TryStrToFloat(Parts[I], F) then Exit;
+      case N of
+        0: V.X := F;
+        1: V.Y := F;
+        2: V.Z := F;
+      end;
+      Inc(N);
+    end;
+  end;
+  Result := N = 3;
+end;
+
+{ Parse "WxH" resolution string. }
+function ParseResolution(const S: String; out W, H: Cardinal): Boolean;
+var
+  Parts: TStringArray;
+  TW, TH: Integer;
+  SS: String;
+begin
+  Result := false;
+  SS := StringReplace(S, 'X', 'x', [rfReplaceAll]);
+  Parts := SplitString(SS, 'x');
+  if Length(Parts) <> 2 then Exit;
+  if not TryStrToInt(Parts[0], TW) or not TryStrToInt(Parts[1], TH) then Exit;
+  if (TW <= 0) or (TH <= 0) then Exit;
+  W := TW;
+  H := TH;
+  Result := true;
+end;
+
+var
+  I: Integer;
+  ModelFile, OutputFile: String;
+  CamPos, CamDir: TVector3;
+  HasCamPos, HasCamDir: Boolean;
+  ImgWidth, ImgHeight: Cardinal;
+  PanelSize: Integer;
+  Preview: Boolean;
+  BgColor: TVector4;
+  Unlit: Boolean;
+  Outline: Boolean;
+  Debug: Boolean;
+  Window: TCastleWindow;
+  Scene: TCastleScene;
+  Viewport: TCastleViewport;
+  BBox: TBox3D;
+  Center, Eye: TVector3;
+  Dist: Single;
+begin
+  ModelFile := '';
+  OutputFile := '';
+  CamPos := Vector3(0, 0, 0);
+  CamDir := Vector3(0, 0, -1);
+  HasCamPos := false;
+  HasCamDir := false;
+  ImgWidth := 1024;
+  ImgHeight := 768;
+  BgColor := Vector4(0.06, 0.06, 0.08, 1);
+
+  I := 1;
+  while I <= ParamCount do
+  begin
+    if SameText(ParamStr(I), '-m') or SameText(ParamStr(I), '--model') then
+    begin
+      Inc(I);
+      if I > ParamCount then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) +
+          ': missing value for parameter', 2);
+      ModelFile := ParamStr(I);
+    end
+    else if SameText(ParamStr(I), '-o') or SameText(ParamStr(I), '--output') then
+    begin
+      Inc(I);
+      if I > ParamCount then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) +
+          ': missing value for parameter', 2);
+      OutputFile := ParamStr(I);
+    end
+    else if SameText(ParamStr(I), '-cp') or SameText(ParamStr(I), '--camera-position') then
+    begin
+      Inc(I);
+      if I > ParamCount then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) +
+          ': missing value for parameter', 2);
+      if not ParseVector(ParamStr(I), CamPos) then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': bad camera position "' +
+          ParamStr(I) + '" (expected x,y,z)', 2);
+      HasCamPos := true;
+    end
+    else if SameText(ParamStr(I), '-cd') or SameText(ParamStr(I), '--camera-direction') then
+    begin
+      Inc(I);
+      if I > ParamCount then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) +
+          ': missing value for parameter', 2);
+      if not ParseVector(ParamStr(I), CamDir) then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': bad camera direction "' +
+          ParamStr(I) + '" (expected x,y,z)', 2);
+      HasCamDir := true;
+    end
+    else if SameText(ParamStr(I), '-bc') or SameText(ParamStr(I), '--background-color') then
+    begin
+      Inc(I);
+      if I > ParamCount then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) +
+          ': missing value for parameter', 2);
+      if not ParseHexColor(ParamStr(I), BgColor) then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': bad background color "' +
+          ParamStr(I) + '" (expected #rrggbb or #rrggbbaa)', 2);
+    end
+    else if SameText(ParamStr(I), '-res') or SameText(ParamStr(I), '--resolution') then
+    begin
+      Inc(I);
+      if I > ParamCount then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) +
+          ': missing value for parameter', 2);
+      if not ParseResolution(ParamStr(I), ImgWidth, ImgHeight) then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': bad resolution "' +
+          ParamStr(I) + '" (expected WxH)', 2);
+    end
+    else if SameText(ParamStr(I), '-unlit') or SameText(ParamStr(I), '--unlit') then
+      Unlit := true
+    else if SameText(ParamStr(I), '-outline') or SameText(ParamStr(I), '--outline') then
+      Outline := true
+    else if SameText(ParamStr(I), '-p') or SameText(ParamStr(I), '--preview') then
+      Preview := true
+    else if SameText(ParamStr(I), '-debug') or SameText(ParamStr(I), '--debug') then
+      Debug := true
+    else if SameText(ParamStr(I), '-h') or SameText(ParamStr(I), '--help') then
+    begin
+      PrintUsage(ExtractFileName(ParamStr(0)));
+      Halt(0);
+    end
+    else
+      PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': unknown parameter "' +
+        ParamStr(I) + '"', 2);
+    Inc(I);
+  end;
+
+  if (ModelFile = '') or not FileExists(ModelFile) then
+    PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': missing or nonexistent model "' +
+      ModelFile + '"', 2);
+  if OutputFile = '' then
+    PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': missing output image (-o)', 2);
+  if Preview and (HasCamPos or HasCamDir) then
+    Writeln('Note: -p preview mode ignores -cp / -cd.');
+
+  Window := TCastleWindow.Create(nil);
+  try
+    Window.Caption := 'Castle renderer';
+    if Preview then
+    begin
+      { Each preview panel is a square; the sheet is 2x2 panels. }
+      PanelSize := Min(Integer(ImgWidth), Integer(ImgHeight));
+      Window.Width := PanelSize;
+      Window.Height := PanelSize;
+    end
+    else
+    begin
+      Window.Width := ImgWidth;
+      Window.Height := ImgHeight;
+    end;
+    Window.Open;
+    try
+      Scene := TCastleScene.Create(nil);
+      try
+        Writeln('Loading model: ', ModelFile);
+        Scene.Load(ModelFile);
+        BBox := Scene.BoundingBox;
+        AddStudioLights(Scene);
+
+        if Unlit then
+          Scene.RenderOptions.Lighting := false;
+        if Outline then
+        begin
+          Scene.RenderOptions.WireframeEffect := weSilhouette;
+          Scene.RenderOptions.WireframeColor := BlackRGB;
+          Scene.RenderOptions.LineWidth := 2;
+        end;
+
+        Viewport := TCastleViewport.Create(nil);
+        try
+          { Fill the whole window, dark studio background. }
+          Viewport.FullSize := true;
+          Viewport.BackgroundColor := BgColor;
+          Viewport.Items.Add(Scene);
+          Window.Controls.InsertFront(Viewport);
+
+          if Preview then
+          begin
+            { 4-view preview sheet; -cp / -cd are ignored. }
+            RenderPreviewQuad(Window, Viewport, BBox, PanelSize, BgColor,
+              OutputFile);
+          end
+          else
+          begin
+            { Set the camera. The viewport owns its camera. }
+            if not (HasCamPos and HasCamDir) then
+            begin
+              { No camera given: auto-frame the model. }
+              Center := BBox.Center;
+              Dist := (BBox.Max - BBox.Min).Length * 0.5 * 3.0 + 1.0;
+              Eye := Center + Vector3(0, 0, -Dist);
+              CamPos := Eye;
+              CamDir := (Center - Eye) / (Center - Eye).Length;
+            end;
+            Viewport.Camera.Translation := CamPos;
+            Viewport.Camera.Direction := CamDir;
+
+            { Render a single frame and save it. }
+            if Debug then
+            begin
+              Writeln('DEBUG container size: ', Window.Container.Width, 'x', Window.Container.Height);
+              Writeln('DEBUG viewport render rect: ',
+                Viewport.RenderRect.Left, ',', Viewport.RenderRect.Bottom,
+                ' ', Viewport.RenderRect.Width, 'x', Viewport.RenderRect.Height);
+              Writeln('DEBUG camera pos: ', Viewport.Camera.Translation.X, ' ',
+                Viewport.Camera.Translation.Y, ' ', Viewport.Camera.Translation.Z);
+              Writeln('DEBUG camera dir: ', Viewport.Camera.Direction.X, ' ',
+                Viewport.Camera.Direction.Y, ' ', Viewport.Camera.Direction.Z);
+              Writeln('DEBUG scene bbox: ', BBox.Min.X, ' ', BBox.Min.Y, ' ', BBox.Min.Z,
+                ' .. ', BBox.Max.X, ' ', BBox.Max.Y, ' ', BBox.Max.Z);
+            end;
+            Window.Container.SaveScreen(OutputFile);
+          end;
+          Writeln('Saved render to: ', OutputFile);
+        finally
+          Viewport.Free;
+        end;
+      finally
+        Scene.Free;
+      end;
+    finally
+      Window.Close;
+    end;
+  finally
+    Window.Free;
+  end;
+end.
