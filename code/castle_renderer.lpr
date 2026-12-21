@@ -30,8 +30,9 @@ uses
   CastleWindow, CastleTransform, CastleScene, CastleViewport,
   CastleImages;
 
-{ Three-point directional studio lighting:
-  warm key light, cool soft fill light, bright rim/back light. }  
+{ Studio lighting: a three-point directional setup (warm key light,
+  cool soft fill light, bright rim/back light) plus a weak bounce light
+  from below, so the underside of the model is not left pitch black. }
 procedure AddStudioLights(const Scene: TCastleScene);
 
   procedure AddLight(const ADirection: TVector3; const AColor: TVector3;
@@ -53,6 +54,9 @@ begin
   AddLight(Vector3(-0.6, 0.15, 0.5), Vector3(0.85, 0.92, 1.0), 0.45);
   { Rim / back light: from behind, separates the subject from the background. }
   AddLight(Vector3(0.1, 0.35, -0.93), Vector3(1.0, 1.0, 1.0), 0.9);
+  { Bottom bounce light: weak, cool, from below (like light bouncing off a
+    studio floor), lifts the underside that the three top lights miss. }
+  AddLight(Vector3(0.15, -0.9, 0.25), Vector3(0.8, 0.85, 0.95), 0.45);
 end;
 
 procedure PrintUsage(const ExeName: String);
@@ -67,9 +71,11 @@ begin
   Writeln('             [-unlit]           render the model unlit (flat colors)');
   Writeln('             [-outline]         render a black outline (silhouette)');
   Writeln('             [-res <W>x<H>]     image size (default 1024x768)');
-  Writeln('             [-p]               4-view preview sheet (front/right/');
-  Writeln('                                top/iso); ignores -cp/-cd, the camera');
-  Writeln('                                auto-frames the whole scene');
+  Writeln('             [-p [view]]        4-view preview sheet (front/right/');
+  Writeln('                                top/iso), or a single auto-framed view');
+  Writeln('                                when a view name is given (front, back,');
+  Writeln('                                left, right, top, bottom); ignores');
+  Writeln('                                -cp/-cd, auto-frames the whole scene');
   Writeln;
   Writeln('If -cp / -cd are omitted, the camera is placed automatically');
   Writeln('so that the whole model is visible.');
@@ -146,9 +152,11 @@ begin
   begin
     Mask := PreviewFontMask(Text[I]);
     if Mask = '' then Continue;
+    { Image rows are bottom-up, but mask row 0 is the glyph top: it must be
+      written to the highest row (4 - CY), otherwise labels come out flipped. }
     for CY := 0 to 4 do
       for CX := 0 to 2 do
-        if Mask[CY * 3 + CX + 1] = '1' then
+        if Mask[(4 - CY) * 3 + CX + 1] = '1' then
           for SY := 0 to 1 do
             for SX := 0 to 1 do
               Sheet.Colors[X + (I - 1) * 8 + CX * 2 + SX,
@@ -256,6 +264,34 @@ begin
   end;
 end;
 
+{ True if S names one of the single preview views. }
+function IsValidPreviewFace(const S: String): Boolean;
+begin
+  Result := (S = 'front') or (S = 'back') or (S = 'left') or
+    (S = 'right') or (S = 'top') or (S = 'bottom');
+end;
+
+{ Camera eye-offset direction and up vector for a single preview view.
+  Model space is Y-up; front is the +Z side. }
+function PreviewFaceDir(const S: String; out Dir, Up: TVector3): Boolean;
+begin
+  Result := true;
+  if SameText(S, 'front') then
+  begin Dir := Vector3(0, 0, 1); Up := Vector3(0, 1, 0); end
+  else if SameText(S, 'back') then
+  begin Dir := Vector3(0, 0, -1); Up := Vector3(0, 1, 0); end
+  else if SameText(S, 'right') then
+  begin Dir := Vector3(1, 0, 0); Up := Vector3(0, 1, 0); end
+  else if SameText(S, 'left') then
+  begin Dir := Vector3(-1, 0, 0); Up := Vector3(0, 1, 0); end
+  else if SameText(S, 'top') then
+  begin Dir := Vector3(0, 1, 0); Up := Vector3(0, 0, -1); end
+  else if SameText(S, 'bottom') then
+  begin Dir := Vector3(0, -1, 0); Up := Vector3(0, 0, 1); end
+  else
+    Result := false;
+end;
+
 procedure PrintUsageAndExit(const Msg: String; const ExitCode: Integer);
 begin
   Writeln(Msg);
@@ -319,6 +355,8 @@ var
   ImgWidth, ImgHeight: Cardinal;
   PanelSize: Integer;
   Preview: Boolean;
+  PreviewFace: String;
+  FaceDir, FaceUp: TVector3;
   BgColor: TVector4;
   Unlit: Boolean;
   Outline: Boolean;
@@ -336,6 +374,7 @@ begin
   CamDir := Vector3(0, 0, -1);
   HasCamPos := false;
   HasCamDir := false;
+  PreviewFace := '';
   ImgWidth := 1024;
   ImgHeight := 768;
   BgColor := Vector4(0.06, 0.06, 0.08, 1);
@@ -406,7 +445,16 @@ begin
     else if SameText(ParamStr(I), '-outline') or SameText(ParamStr(I), '--outline') then
       Outline := true
     else if SameText(ParamStr(I), '-p') or SameText(ParamStr(I), '--preview') then
-      Preview := true
+    begin
+      Preview := true;
+      { Optional view name right after the flag: "-p front". }
+      if (I < ParamCount) and (Length(ParamStr(I + 1)) > 0) and
+         (ParamStr(I + 1)[1] <> '-') then
+      begin
+        PreviewFace := LowerCase(ParamStr(I + 1));
+        Inc(I);
+      end;
+    end
     else if SameText(ParamStr(I), '-debug') or SameText(ParamStr(I), '--debug') then
       Debug := true
     else if SameText(ParamStr(I), '-h') or SameText(ParamStr(I), '--help') then
@@ -427,11 +475,14 @@ begin
     PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': missing output image (-o)', 2);
   if Preview and (HasCamPos or HasCamDir) then
     Writeln('Note: -p preview mode ignores -cp / -cd.');
+  if (PreviewFace <> '') and not IsValidPreviewFace(PreviewFace) then
+    PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': bad preview view "' +
+      PreviewFace + '" (expected front, back, left, right, top or bottom)', 2);
 
   Window := TCastleWindow.Create(nil);
   try
     Window.Caption := 'Castle renderer';
-    if Preview then
+    if Preview and (PreviewFace = '') then
     begin
       { Each preview panel is a square; the sheet is 2x2 panels. }
       PanelSize := Min(Integer(ImgWidth), Integer(ImgHeight));
@@ -469,11 +520,18 @@ begin
           Viewport.Items.Add(Scene);
           Window.Controls.InsertFront(Viewport);
 
-          if Preview then
+          if Preview and (PreviewFace = '') then
           begin
             { 4-view preview sheet; -cp / -cd are ignored. }
             RenderPreviewQuad(Window, Viewport, BBox, PanelSize, BgColor,
               OutputFile);
+          end
+          else if Preview then
+          begin
+            { Single auto-framed view of the requested face. }
+            PreviewFaceDir(PreviewFace, FaceDir, FaceUp);
+            FitCameraToBox(Viewport.Camera, FaceDir, FaceUp, BBox);
+            Window.Container.SaveScreen(OutputFile);
           end
           else
           begin

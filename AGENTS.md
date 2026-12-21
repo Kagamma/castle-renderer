@@ -6,13 +6,16 @@ Create a castle game engine project using Free Pascal that can
 - Accept a background color (-bc) as a hex RGB(A) value
 - Accept unlit rendering (-unlit): the model is rendered with flat colors, without lighting
 - Accept black outline rendering (-outline): a silhouette outline is drawn around the model
-- Accept a 4-view preview mode (-p): ignores -cp/-cd and places the camera
-  automatically in each of four views (front, right, top, isometric) so that
-  the whole scene is captured, compositing them into one 2x2 preview sheet,
-  separated by lines in the negative of the background color
-  (like a studio preview render)
+- Accept a preview mode (-p): ignores -cp/-cd and places the camera
+  automatically so that the whole scene is captured. Without a view name it
+  composites four views (front, right, top, isometric) into one 2x2 preview
+  sheet, separated by lines in the negative of the background color
+  (like a studio preview render). With an optional view name (front, back,
+  left, right, top, bottom) it renders a single auto-framed view of that
+  face instead.
 The app will load the model, set the camera and direction, then save the render output to an image file and automatically close.
-The app also features a 3-point directional studio lighting setup with a dark background.
+The app also features a 3-point directional studio lighting setup
+plus a weak bottom bounce light, with a dark background.
 
 Project structures:
 - code: code directory
