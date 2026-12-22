@@ -21,7 +21,7 @@ Project structures:
 - code: code directory
 - bin: binary (.exe) output
 - libs: .ppu and .o output
-- data: data for testing; you can use your Blender skills to create models to test with the app
+- data: data for testing
 - temp: temporary data goes here
 
 The Castle game engine is installed in `s:\spaces\EngineSpace\castle-engine`
