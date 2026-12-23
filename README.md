@@ -1,12 +1,9 @@
-## Disclaimer
-
-This project was done using a local AI model (qwen4-35b), without human input.
-
 # Castle Renderer
 
 A small Castle Game Engine (Free Pascal) application: loads a 3D model,
-sets the camera, renders one frame with three-point studio lighting onto a
-dark background, saves it to an image file, and exits.
+sets the camera, renders one frame with three-point studio lighting plus a
+weak bottom bounce light onto a dark background, saves it to an image file,
+and exits.
 
 ## Build
 
@@ -26,21 +23,32 @@ Outputs: `bin\castle-renderer.exe`, units (`.ppu`/`.o`) in `libs\`.
 bin\castle-renderer.exe -m <model-file> -o <image-file>
                         [-cp <x>,<y>,<z>]  camera position (up axis is +Y)
                         [-cd <x>,<y>,<z>]  camera direction
-                        [-bc <#rrggbb>]    background color (default #0f0f14)
+                        [-cl <x>,<y>,<z>]  look-at point, alternative to -cd
+                        [-bc <#rrggbb>]    background color (default #333333)
                         [-unlit]           render the model unlit (flat colors)
                         [-outline]         render a black outline (silhouette)
                         [-res <W>x<H>]     image size (default 1024x768)
-                        [-p]               4-view preview sheet
+                        [-p [view]]         4-view preview sheet, or a single
+                                            auto-framed view (view = front,
+                                            back, left, right, top, bottom)
                         [-debug]           print camera/viewport debug info
 ```
+
+`-cl <x>,<y>,<z>` aims the camera at a point instead of taking a direction;
+it is an alternative to `-cd`, and only one of the two may be given at a
+time (passing both is an error). Without `-cp`, the camera is placed
+automatically in front of the model and then aimed at the point.
 
 The `-p` preview sheet's four views are separated by lines drawn in the
 negative (inverse) of the background color.
 
 `-p` (preview mode) ignores `-cp`/`-cd`: the camera is placed automatically
-in four views (front, right, top, isometric), each auto-framing the whole
-scene, and composited into one 2x2 labeled preview sheet. Each panel is a
-square of `min(W, H)` pixels from `-res` (default 768).
+so that the whole scene is visible. Without a view name, four views
+(front, right, top, isometric) are composited into one 2x2 labeled preview
+sheet; each panel is a square of `min(W, H)` pixels from `-res` (default 768).
+With an optional view name (`front`, `back`, `left`, `right`, `top`,
+`bottom`), `-p` renders a single auto-framed view of that face instead,
+at the full `-res` size (default 1024x768).
 
 Example:
 
@@ -62,3 +70,7 @@ instead (like `temp/castle_preview4.png`).
 - `data/`  - test models (`cube.glb`, `castle.glb`, `test.x3d`)
 - `temp/`  - rendered images and scratch files
 - `CastleEngineManifest.xml` - CGE build tool project manifest
+
+## Disclaimer
+
+This project was written using a local AI model (qwen4-35b).

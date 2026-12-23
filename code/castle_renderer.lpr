@@ -12,13 +12,17 @@ program castle_renderer;
     castle-renderer -m <model-file> -o <image-file>
                     [-cp <x>,<y>,<z>]  camera position (up axis is +Y)
                     [-cd <x>,<y>,<z>]  camera direction
-                    [-bc <#rrggbb>]    background color (default #0f0f14)
+                    [-cl <x>,<y>,<z>]  look-at point, alternative to -cd
+                                       (only one of -cl / -cd at a time)
+                    [-bc <#rrggbb>]    background color (default #333333)
                     [-unlit]           render the model unlit (flat colors)
                     [-outline]         render a black outline (silhouette)
                     [-res <W>x<H>]     image size (default 1024x768)
-                    [-p]               4-view preview sheet (front/right/top/iso);
-                                       ignores -cp/-cd, camera auto-frames the
-                                       whole scene in every view
+                    [-p [view]]        4-view preview sheet (front/right/top/iso),
+                                       or a single auto-framed view (view =
+                                       front, back, left, right, top, bottom);
+                                       ignores -cp/-cd/-cl, camera auto-frames
+                                       the whole scene
 
   Supported model formats: everything Castle Game Engine supports
   (.x3d, .x3dv, .wrl, .wrz, .glb, .gltf, .obj, .stl, .dae, .3ds, ...).
@@ -67,7 +71,9 @@ begin
   Writeln('  ', ExeName, ' -m <model-file> -o <image-file>');
   Writeln('             [-cp <x>,<y>,<z>]  camera position (up axis is +Y)');
   Writeln('             [-cd <x>,<y>,<z>]  camera direction');
-  Writeln('             [-bc <#rrggbb>]    background color (default #0f0f14)');
+  Writeln('             [-cl <x>,<y>,<z>]  look-at point, alternative to -cd');
+  Writeln('                                (only one of -cl / -cd at a time)');
+  Writeln('             [-bc <#rrggbb>]    background color (default #333333)');
   Writeln('             [-unlit]           render the model unlit (flat colors)');
   Writeln('             [-outline]         render a black outline (silhouette)');
   Writeln('             [-res <W>x<H>]     image size (default 1024x768)');
@@ -350,8 +356,8 @@ end;
 var
   I: Integer;
   ModelFile, OutputFile: String;
-  CamPos, CamDir: TVector3;
-  HasCamPos, HasCamDir: Boolean;
+  CamPos, CamDir, CamLook, LookDir: TVector3;
+  HasCamPos, HasCamDir, HasCamLook: Boolean;
   ImgWidth, ImgHeight: Cardinal;
   PanelSize: Integer;
   Preview: Boolean;
@@ -374,10 +380,11 @@ begin
   CamDir := Vector3(0, 0, -1);
   HasCamPos := false;
   HasCamDir := false;
+  HasCamLook := false;
   PreviewFace := '';
   ImgWidth := 1024;
   ImgHeight := 768;
-  BgColor := Vector4(0.06, 0.06, 0.08, 1);
+  BgColor := Vector4(0.2, 0.2, 0.2, 1);
 
   I := 1;
   while I <= ParamCount do
@@ -419,6 +426,17 @@ begin
         PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': bad camera direction "' +
           ParamStr(I) + '" (expected x,y,z)', 2);
       HasCamDir := true;
+    end
+    else if SameText(ParamStr(I), '-cl') or SameText(ParamStr(I), '--look-at') then
+    begin
+      Inc(I);
+      if I > ParamCount then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) +
+          ': missing value for parameter', 2);
+      if not ParseVector(ParamStr(I), CamLook) then
+        PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': bad look-at point "' +
+          ParamStr(I) + '" (expected x,y,z)', 2);
+      HasCamLook := true;
     end
     else if SameText(ParamStr(I), '-bc') or SameText(ParamStr(I), '--background-color') then
     begin
@@ -473,8 +491,11 @@ begin
       ModelFile + '"', 2);
   if OutputFile = '' then
     PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': missing output image (-o)', 2);
-  if Preview and (HasCamPos or HasCamDir) then
-    Writeln('Note: -p preview mode ignores -cp / -cd.');
+  if Preview and (HasCamPos or HasCamDir or HasCamLook) then
+    Writeln('Note: -p preview mode ignores -cp / -cd / -cl.');
+  if HasCamLook and HasCamDir then
+    PrintUsageAndExit(ExtractFileName(ParamStr(0)) +
+      ': both -cl and -cd given; use only one of them', 2);
   if (PreviewFace <> '') and not IsValidPreviewFace(PreviewFace) then
     PrintUsageAndExit(ExtractFileName(ParamStr(0)) + ': bad preview view "' +
       PreviewFace + '" (expected front, back, left, right, top or bottom)', 2);
@@ -536,7 +557,24 @@ begin
           else
           begin
             { Set the camera. The viewport owns its camera. }
-            if not (HasCamPos and HasCamDir) then
+            if HasCamLook then
+            begin
+              { -cl: aim at the given point; when -cp is absent the camera is
+                placed in front of the model automatically. }
+              if not HasCamPos then
+              begin
+                Center := BBox.Center;
+                Dist := (BBox.Max - BBox.Min).Length * 0.5 * 3.0 + 1.0;
+                Eye := Center + Vector3(0, 0, -Dist);
+                CamPos := Eye;
+              end;
+              LookDir := CamLook - CamPos;
+              if LookDir.Length < 0.000001 then
+                PrintUsageAndExit(ExtractFileName(ParamStr(0)) +
+                  ': -cl look-at point equals the camera position', 2);
+              CamDir := LookDir / LookDir.Length;
+            end
+            else if not (HasCamPos and HasCamDir) then
             begin
               { No camera given: auto-frame the model. }
               Center := BBox.Center;

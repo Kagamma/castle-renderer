@@ -3,6 +3,8 @@ Create a castle game engine project using Free Pascal that can
 - Load a 3D model via command line (-m path_to_model)
 - Accept image output (-o path_to_image)
 - Accept camera position (-cp) and direction (-cd); the camera's up axis is +Y
+- Accept a look-at point (-cl): aims the camera at a point, an alternative to
+  -cd; only one of -cl / -cd may be used at a time
 - Accept a background color (-bc) as a hex RGB(A) value
 - Accept unlit rendering (-unlit): the model is rendered with flat colors, without lighting
 - Accept black outline rendering (-outline): a silhouette outline is drawn around the model
@@ -15,7 +17,8 @@ Create a castle game engine project using Free Pascal that can
   face instead.
 The app will load the model, set the camera and direction, then save the render output to an image file and automatically close.
 The app also features a 3-point directional studio lighting setup
-plus a weak bottom bounce light, with a dark background.
+plus a weak bottom bounce light, with a dark gray background
+(#333333 by default).
 
 Project structures:
 - code: code directory
