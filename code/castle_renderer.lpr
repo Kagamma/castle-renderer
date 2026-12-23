@@ -23,6 +23,7 @@ program castle_renderer;
                                        front, back, left, right, top, bottom);
                                        ignores -cp/-cd/-cl, camera auto-frames
                                        the whole scene
+                    [-ortho]           orthogonal (non-perspective) camera
 
   Supported model formats: everything Castle Game Engine supports
   (.x3d, .x3dv, .wrl, .wrz, .glb, .gltf, .obj, .stl, .dae, .3ds, ...).
@@ -32,7 +33,7 @@ uses
   SysUtils, Classes, StrUtils, Math,
   CastleVectors, CastleBoxes, CastleColors, CastleRenderOptions, CastleLog,
   CastleWindow, CastleTransform, CastleScene, CastleViewport,
-  CastleImages;
+  CastleProjection, CastleImages;
 
 { Studio lighting: a three-point directional setup (warm key light,
   cool soft fill light, bright rim/back light) plus a weak bounce light
@@ -82,6 +83,7 @@ begin
   Writeln('                                when a view name is given (front, back,');
   Writeln('                                left, right, top, bottom); ignores');
   Writeln('                                -cp/-cd, auto-frames the whole scene');
+  Writeln('             [-ortho]           orthogonal (non-perspective) camera');
   Writeln;
   Writeln('If -cp / -cd are omitted, the camera is placed automatically');
   Writeln('so that the whole model is visible.');
@@ -208,6 +210,64 @@ begin
   Camera.Direction := (C - Eye) / (C - Eye).Length;
 end;
 
+{ After the camera direction is set, size the orthographic projection to fit
+  the scene bounding box (15% margin), respecting the viewport aspect ratio. }
+procedure FitOrthoToBox(const Camera: TCastleCamera; const Aspect: Single;
+  const BBox: TBox3D);
+var
+  Fwd, Up, R: TVector3;
+  Corners: array [0 .. 7] of TVector3;
+  I: Integer;
+  P: TVector3;
+  MinR, MaxR, MinU, MaxU, ER, EU: Single;
+  W, H: Single;
+begin
+  Fwd := Camera.Direction;
+  Up := Camera.Up;
+  R := TVector3.CrossProduct(Fwd, Up);
+  Corners[0] := Vector3(BBox.Min.X, BBox.Min.Y, BBox.Min.Z);
+  Corners[1] := Vector3(BBox.Max.X, BBox.Min.Y, BBox.Min.Z);
+  Corners[2] := Vector3(BBox.Min.X, BBox.Max.Y, BBox.Min.Z);
+  Corners[3] := Vector3(BBox.Max.X, BBox.Max.Y, BBox.Min.Z);
+  Corners[4] := Vector3(BBox.Min.X, BBox.Min.Y, BBox.Max.Z);
+  Corners[5] := Vector3(BBox.Max.X, BBox.Min.Y, BBox.Max.Z);
+  Corners[6] := Vector3(BBox.Min.X, BBox.Max.Y, BBox.Max.Z);
+  Corners[7] := Vector3(BBox.Max.X, BBox.Max.Y, BBox.Max.Z);
+  MinR := 1e30; MaxR := -1e30; MinU := 1e30; MaxU := -1e30;
+  for I := 0 to 7 do
+  begin
+    P := Corners[I];
+    ER := P.X * R.X + P.Y * R.Y + P.Z * R.Z;
+    EU := P.X * Up.X + P.Y * Up.Y + P.Z * Up.Z;
+    if ER < MinR then MinR := ER;
+    if ER > MaxR then MaxR := ER;
+    if EU < MinU then MinU := EU;
+    if EU > MaxU then MaxU := EU;
+  end;
+  ER := (MaxR - MinR) * 1.15;
+  EU := (MaxU - MinU) * 1.15;
+  if ER < 0.001 then ER := 1.0;
+  if EU < 0.001 then EU := 1.0;
+  { Expand the other dimension so the frustum follows the viewport aspect
+    without cropping: the limiting dimension keeps its fitted extent. }
+  if (ER / EU) > Aspect then
+  begin
+    W := ER;
+    H := W / Aspect;
+  end
+  else
+  begin
+    H := EU;
+    W := H * Aspect;
+  end;
+  Camera.Orthographic.Width := W;
+  Camera.Orthographic.Height := H;
+  { With Origin (0,0) the camera position anchors the LEFT-BOTTOM corner of
+    the orthographic window; (0.5, 0.5) centers it on the camera axis, which
+    looks at the scene center. }
+  Camera.Orthographic.Origin := Vector2(0.5, 0.5);
+end;
+
 { Draw the lines separating the views of the preview sheet.
   The line color is the negative of the background color. }
 procedure DrawPreviewSeparators(const Sheet: TRGBImage; const S: Integer;
@@ -227,7 +287,8 @@ end;
   auto-framing the whole scene, composited into one 2x2 image. }
 procedure RenderPreviewQuad(const Window: TCastleWindow;
   const Viewport: TCastleViewport; const BBox: TBox3D;
-  const S: Integer; const BgColor: TVector4; const OutputFile: String);
+  const S: Integer; const BgColor: TVector4; const OutputFile: String;
+  const Ortho: Boolean);
 var
   Dirs: array [0 .. 3] of TVector3;
   Ups: array [0 .. 3] of TVector3;
@@ -245,6 +306,8 @@ begin
   for I := 0 to 3 do
   begin
     FitCameraToBox(Viewport.Camera, Dirs[I], Ups[I], BBox);
+    if Ortho then
+      FitOrthoToBox(Viewport.Camera, 1.0, BBox);
     Imgs[I] := Window.Container.SaveScreen;
   end;
 
@@ -366,6 +429,7 @@ var
   BgColor: TVector4;
   Unlit: Boolean;
   Outline: Boolean;
+  Ortho: Boolean;
   Debug: Boolean;
   Window: TCastleWindow;
   Scene: TCastleScene;
@@ -462,6 +526,8 @@ begin
       Unlit := true
     else if SameText(ParamStr(I), '-outline') or SameText(ParamStr(I), '--outline') then
       Outline := true
+    else if SameText(ParamStr(I), '-ortho') or SameText(ParamStr(I), '--orthographic') then
+      Ortho := true
     else if SameText(ParamStr(I), '-p') or SameText(ParamStr(I), '--preview') then
     begin
       Preview := true;
@@ -541,17 +607,22 @@ begin
           Viewport.Items.Add(Scene);
           Window.Controls.InsertFront(Viewport);
 
+          if Ortho then
+            Viewport.Camera.ProjectionType := ptOrthographic;
+
           if Preview and (PreviewFace = '') then
           begin
             { 4-view preview sheet; -cp / -cd are ignored. }
             RenderPreviewQuad(Window, Viewport, BBox, PanelSize, BgColor,
-              OutputFile);
+              OutputFile, Ortho);
           end
           else if Preview then
           begin
             { Single auto-framed view of the requested face. }
             PreviewFaceDir(PreviewFace, FaceDir, FaceUp);
             FitCameraToBox(Viewport.Camera, FaceDir, FaceUp, BBox);
+            if Ortho then
+              FitOrthoToBox(Viewport.Camera, ImgWidth / ImgHeight, BBox);
             Window.Container.SaveScreen(OutputFile);
           end
           else
@@ -585,6 +656,8 @@ begin
             end;
             Viewport.Camera.Translation := CamPos;
             Viewport.Camera.Direction := CamDir;
+            if Ortho then
+              FitOrthoToBox(Viewport.Camera, ImgWidth / ImgHeight, BBox);
 
             { Render a single frame and save it. }
             if Debug then

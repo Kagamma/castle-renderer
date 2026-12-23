@@ -31,8 +31,14 @@ bin\castle-renderer.exe -m <model-file> -o <image-file>
                         [-p [view]]         4-view preview sheet, or a single
                                             auto-framed view (view = front,
                                             back, left, right, top, bottom)
+                        [-ortho]            orthogonal (non-perspective) camera
                         [-debug]           print camera/viewport debug info
 ```
+
+`-ortho` switches the camera to orthogonal projection: parallel lines stay
+parallel, with no perspective foreshortening. The orthographic frustum is
+auto-fitted to the scene (with a 15% margin, centered) in every view,
+including all four preview views.
 
 `-cl <x>,<y>,<z>` aims the camera at a point instead of taking a direction;
 it is an alternative to `-cd`, and only one of the two may be given at a

@@ -8,6 +8,9 @@ Create a castle game engine project using Free Pascal that can
 - Accept a background color (-bc) as a hex RGB(A) value
 - Accept unlit rendering (-unlit): the model is rendered with flat colors, without lighting
 - Accept black outline rendering (-outline): a silhouette outline is drawn around the model
+- Accept orthogonal projection (-ortho): the camera switches to orthographic
+  (non-perspective) mode, with the orthographic frustum auto-fitted to the
+  scene in every view
 - Accept a preview mode (-p): ignores -cp/-cd and places the camera
   automatically so that the whole scene is captured. Without a view name it
   composites four views (front, right, top, isometric) into one 2x2 preview
