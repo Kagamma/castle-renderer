@@ -191,6 +191,21 @@ begin
   end;
 end;
 
+{ Size the clipping planes to the actual camera-to-model distances.
+  CGE's automatic near plane is a fixed 0.06 regardless of scene scale, which
+  clips small models (a gem a few cm across) whose auto-framed camera sits
+  closer than that. Set planes explicitly from the bounding-box distances. }
+procedure SetClipPlanes(const Camera: TCastleCamera; const Eye: TVector3;
+  const BBox: TBox3D);
+var
+  MinD, MaxD: Single;
+begin
+  BBox.PointDistances(Eye, MinD, MaxD);
+  if MinD < 1e-4 then MinD := 1e-4;
+  Camera.ProjectionNear := MinD * 0.5;
+  Camera.ProjectionFar := MaxD * 2 + 1;
+end;
+
 { Place the camera along EyeOffset from the bounding-box center, at a distance
   that fits the whole bounding box into the view (45-degree FOV, 15% margin). }
 procedure FitCameraToBox(const Camera: TCastleCamera;
@@ -208,6 +223,7 @@ begin
   Camera.Translation := Eye;
   Camera.Up := Up;
   Camera.Direction := (C - Eye) / (C - Eye).Length;
+  SetClipPlanes(Camera, Eye, BBox);
 end;
 
 { After the camera direction is set, size the orthographic projection to fit
@@ -656,6 +672,7 @@ begin
             end;
             Viewport.Camera.Translation := CamPos;
             Viewport.Camera.Direction := CamDir;
+            SetClipPlanes(Viewport.Camera, CamPos, BBox);
             if Ortho then
               FitOrthoToBox(Viewport.Camera, ImgWidth / ImgHeight, BBox);
 
