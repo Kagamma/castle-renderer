@@ -2,7 +2,8 @@
 
 <!--
   Castle renderer project manifest.
-  Build with: S:\spaces\EngineSpace\castle-engine\tools\build-tool\castle-engine.exe compile
+  Build with: the castle-engine build tool - `castle-engine compile`, or
+  `%CASTLE_ENGINE_PATH%\tools\build-tool\castle-engine.exe compile`.
 -->
 
 <project name="castle-renderer"

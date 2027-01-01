@@ -12,9 +12,10 @@ build.bat            rem debug-less default (release) build
 build.bat --mode=debug
 ```
 
-Uses the Castle Game Engine build tool at
-`S:\spaces\EngineSpace\castle-engine\tools\build-tool\castle-engine.exe`
-(override with `CASTLE_ENGINE_PATH`-installed `castle-engine` on PATH).
+Uses the Castle Game Engine build tool: `%CASTLE_ENGINE_PATH%\tools\build-tool\castle-engine.exe`
+when `CASTLE_ENGINE_PATH` is set, otherwise the `castle-engine` build tool on
+`PATH`. No machine-specific absolute path is baked into this repo, so it builds
+on every machine that has the SDK (Windows or Linux).
 Outputs: `bin\castle-renderer.exe`, units (`.ppu`/`.o`) in `libs\`.
 
 ## Usage

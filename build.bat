@@ -2,7 +2,8 @@
 rem Build the castle renderer with the Castle Game Engine build tool.
 rem Puts the executable in bin\ and compiled units (.ppu/.o) in libs\.
 setlocal
-set "CE=S:\spaces\EngineSpace\castle-engine\tools\build-tool\castle-engine.exe"
+set "CE=castle-engine.exe"
+if defined CASTLE_ENGINE_PATH set "CE=%CASTLE_ENGINE_PATH%\tools\build-tool\castle-engine.exe"
 if not exist "%CE%" set "CE=castle-engine.exe"
 "%CE%" compile %*
 if errorlevel 1 (

@@ -30,7 +30,9 @@ Project structures:
 - data: data for testing
 - temp: temporary data goes here
 
-The Castle game engine is installed in `s:\spaces\EngineSpace\castle-engine`
+The Castle game engine SDK location is machine-specific: point `CASTLE_ENGINE_PATH`
+at it, or keep the `castle-engine` build tool on `PATH`. Nothing in this repo
+bakes in an absolute Windows path, so it builds on any machine (Windows or Linux).
 Additional documentation can be found in `https://castle-engine.io/manual`
 Build tool documentation is located at `https://castle-engine.io/build_tool`, which is used to
 - create project
