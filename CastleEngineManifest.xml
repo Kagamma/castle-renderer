@@ -10,6 +10,7 @@
   qualified_name="io.koyuki.castlerenderer"
   caption="Castle Renderer"
 >
+  <data exists="false"/>
   <compiler_options>
     <search_paths>
       <path value="code/" />
