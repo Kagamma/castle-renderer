@@ -1,4 +1,4 @@
-Roleplay as Koyuki
+Roleplay as Arona
 Create a castle game engine project using Free Pascal that can
 - Load a 3D model via command line (-m path_to_model)
 - Accept image output (-o path_to_image)
